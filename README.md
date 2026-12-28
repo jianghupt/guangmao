@@ -110,7 +110,51 @@ saeskey/sbaeskey（设 AES 密钥）、senable/sprotect（启用/保护）、awp
 3. 用户态（约 30 项）
 - 最危险功能：sidbg 全量 Dump 配置库、Emergency Telnet 远程 Shell、默认/硬编码凭据。
 核心结论：这是一台后门面极广的设备——从 bootloader（解锁/改序列号/擦写）、到内核（调试节点）、到用户态（sidbg dump、紧急 telnet、海量默认凭据），几乎每一层都有厂商留的调试/后门通道，且大量凭据跨设备硬编码，任何一个落入攻击者手中都能远程完全控制设备。
-
+##### 下面我们看一个实际例子：
+ kernel1解压之后，释放出里面的rootfs，就大致可以看到光猫启动程序（main入口）(比较长省略版看重点)
+```int main(void)
+{
+  int iVar1;
+  char acStack_78 [15];                            // 15 字节
+  for (iVar1 = 0; iVar1 < local_8c; iVar1++) {
+    sprintf(acStack_78, "%s%02x", acStack_78, abStack_88[iVar1]);  // 每轮追加 2 字节
+  }
+    //中间省略 
+  iVar1 = OSSStart(s_dbd_task_0022876c,0,0);
+  if (iVar1 != 0) {
+    return 0;
+  }
+  iVar1 = GetTagParam(0x3eb,abStack_88,0x10,&local_8c);
+  if (iVar1 == 0) {
+    for (iVar1 = 0; iVar1 < local_8c; iVar1 = iVar1 + 1) {
+      sprintf(acStack_78,"%s%02x",acStack_78,(uint)abStack_88[iVar1]);
+    }
+    printf("get regioncode %s \n",acStack_78);
+    iVar1 = strcmp(acStack_78,"00000000");
+    if (iVar1 != 0) goto LAB_00019670;
+    printf("regioncode is 0,run sidbg 1 DB printall 1 \n");
+  }
+  else {
+    printf("get regioncode failed,run sidbg 1 DB printall 1,ret= %d\n");
+  }
+  system("sidbg 1 DB printall 1");
+}
+```
+这一段代码里有一个明显的后门:
+system("sidbg 1 DB printall 1")
+触发条件有两条(满足任意就dump)
+- GetTagParam 返回失败（tagparam 分区损坏/未烧录）
+- regioncode == "00000000"（出厂/恢复出厂后区域码未配置）
+危害：sidbg 1 DB printall 1 会把整个配置数据库（DevAuthInfo、
+TelnetUser、MgtServer 等，含所有账号密码、LOID、TR069 凭据）
+全量打印出来。这是厂商留的调试后门，regioncode 一旦回到 0（恢复出厂），
+启动就自动泄露全部敏感配置。
+regioncode=211（湖北），所以正常不触发——但这不影响它是后门。
+另外一个就是变量acStatck_78
+- local_8c 是 GetTagParam 返回的字节数，上限是传入的 0x10（16）。
+- 每个字节转 2 个 hex 字符，regioncode 一旦超过 7 字节，写出的字符串就超过 15 字节 → 栈溢出。
+- 另外 sprintf 的源和目标重叠（acStack_78 同时作 %s 和写入目标）本身是未定义行为。
+熟悉CVE的都知道，这个栈溢出可以提权root控制整台光猫。
 
 
      
